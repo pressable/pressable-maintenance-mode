@@ -364,17 +364,18 @@ function wp_maintenance_mode() {
 
     $script = maintenance_mode_requested_script();
 
-    // Allow XML-RPC, which Jetpack uses, scheduled tasks and the login page. None of them looks up a page of the site
-    // unless another plugin makes it, as WPS Hide Login does for some requests.
-    if (in_array($script, array('xmlrpc.php', 'wp-cron.php'), true) || maintenance_mode_is_login_page()) {
+    // Allow XML-RPC, which Jetpack uses, scheduled tasks, the login page and the database repair screen, which needs no
+    // login because a damaged database can prevent it. None of them looks up a page of the site unless another plugin
+    // makes it, as WPS Hide Login does for some requests.
+    if (in_array($script, array('xmlrpc.php', 'wp-cron.php'), true) || defined('WP_REPAIRING')
+        || maintenance_mode_is_login_page()) {
         add_action('parse_request', 'maintenance_mode_show_page', 0);
         return;
     }
 
     // Allow the admin area. Its screens ask visitors to log in, but admin-ajax.php and admin-post.php also run what
-    // plugins and themes offer to visitors who are not logged in, which login plugins rely on. The database repair
-    // screen is not part of is_admin() and needs no login, because a damaged database can prevent it.
-    if (is_admin() || defined('WP_REPAIRING')) {
+    // plugins and themes offer to visitors who are not logged in, which login plugins rely on.
+    if (is_admin()) {
         return;
     }
 

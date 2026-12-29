@@ -382,6 +382,11 @@ check_blocked( '/wp-login.php', array(), ' while hidden' );
 check_blocked( '/?x=side-door' );
 check_blocked( '/hello-world/?side-door' );
 check_blocked( '/side-door/?action=postpass&name=hello-world', array( 'body' => 'post_password=x' ), ' when that plugin does not answer' );
+$repair = request( '/wp-admin/maint/repair.php' );
+check( 200 === $repair->status && false !== strpos( $repair->body, 'WP_ALLOW_REPAIR' ), 'the database repair screen is reachable', $repair );
+foreach ( array( 'x=wp-login.php', 'x=wp-login.php&s=private', 'x=wp-register.php&s=private', 'wp-login.php&feed=rss2' ) as $query ) {
+	check_blocked( "/wp-admin/maint/repair.php?$query", array(), ' when that plugin looks up a page' );
+}
 wp( 'rewrite', 'structure', '', '--quiet' );
 check( is_login_form( request( '/?side-door' ) ), 'its login page opens without pretty permalinks' );
 check_blocked( '/?side-door=1', array(), ' without pretty permalinks' );
