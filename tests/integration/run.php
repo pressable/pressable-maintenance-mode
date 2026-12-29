@@ -180,7 +180,7 @@ foreach ( array(
 foreach ( array( '/wp-comments-post.php/wp-json/jetpack/v4/ping', '/wp-comments-post.php?x=wp-login.php' ) as $path ) {
 	check_blocked( $path, array( 'body' => 'comment=hi&author=a&email=a%40example.test&comment_post_ID=1' ) );
 }
-check( '0' === wp( 'comment', 'list', '--author_email=a@example.test', '--count' ), 'no comment was posted' );
+check( '0' === wp( 'comment', 'list', '--author_email=a@example.test', '--format=count' ), 'no comment was posted' );
 
 echo "\nREST API\n";
 
