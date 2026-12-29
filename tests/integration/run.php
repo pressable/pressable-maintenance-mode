@@ -227,6 +227,8 @@ $admin = request( '/wp-admin/' );
 check( 302 === $admin->status && false !== strpos( $admin->headers['location'][0] ?? '', 'wp-login.php' ), '/wp-admin/ sends visitors to the login form', $admin );
 check( 400 === request( '/wp-admin/admin-ajax.php' )->status, 'admin-ajax.php is reachable' );
 check( 503 !== request( '/xmlrpc.php' )->status, 'xmlrpc.php is reachable' );
+$repair = request( '/wp-admin/maint/repair.php' );
+check( 200 === $repair->status && false !== strpos( $repair->body, 'WP_ALLOW_REPAIR' ), 'the database repair screen is reachable', $repair );
 $xmlrpc = request( '/xmlrpc.php', array( 'body' => '<?xml version="1.0"?><methodCall><methodName>demo.sayHello</methodName></methodCall>' ) );
 check( false !== strpos( $xmlrpc->body, 'Hello!' ), 'XML-RPC answers', $xmlrpc );
 
@@ -267,6 +269,7 @@ check_blocked( '/my-account/', array( 'body' => 'p=1' ), ' with content chosen i
 $page  = wp( 'post', 'list', '--post_type=page', '--name=my-account', '--field=ID' );
 $below = wp( 'post', 'create', '--post_type=page', '--post_status=publish', '--post_name=lost-password', "--post_parent=$page", '--post_title=Reset', '--post_content=Reset here', '--porcelain' );
 allow_urls( '/my-account' );
+wp( 'post', 'meta', 'add', '1', '_wp_old_slug', 'old-headline', '--quiet' );
 
 foreach ( array( '/%postname%/', '/%category%/%postname%/' ) as $structure ) {
 	wp( 'rewrite', 'structure', $structure, '--quiet' );
@@ -277,13 +280,27 @@ foreach ( array( '/%postname%/', '/%category%/%postname%/' ) as $structure ) {
 	foreach ( array( '/my-account/hello-world/', '/my-account/hello-world/feed/', '/my-account/hello-world/embed/' ) as $path ) {
 		check( ! leaks( request( $path ) ) && ! leaks( request( $path, array( 'body' => 'x=1' ) ) ), "$path does not show the post with $structure permalinks" );
 	}
+
+	foreach ( array( '/my-account/hello-world/', '/my-account/hello-wor', '/my-account/old-headline/' ) as $path ) {
+		$response = request( $path );
+		check( empty( $response->headers['location'] ), "$path does not redirect to the post with $structure permalinks", $response );
+	}
 }
+wp( 'post', 'meta', 'delete', '1', '_wp_old_slug', '--quiet' );
 
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
 wp( 'post', 'delete', $below, '--force', '--quiet' );
 
 wp( 'rewrite', 'structure', '/%category%/%postname%/', '--quiet' );
 check_blocked( '/my-account/hello-world/feed/', array( 'headers' => array( 'If-Modified-Since: Fri, 01 Jan 2100 00:00:00 GMT' ) ), ' when the visitor has a cached copy' );
+wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
+
+wp( 'rewrite', 'structure', '/index.php/%postname%/', '--quiet' );
+$response = request( '/index.php/my-account/' );
+check( 200 === $response->status && false !== strpos( $response->body, 'Sign in here' ), '/my-account opens at its address with index.php permalinks', $response );
+check_blocked( '/index.php/hello-world/', array(), ' with index.php permalinks' );
+$response = request( '/index.php/my-account/hello-world/' );
+check( ! leaks( $response ) && empty( $response->headers['location'] ), '/index.php/my-account/hello-world/ does not lead to the post', $response );
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
 
 $other_port = preg_replace( '/:\d+$/', ':1', $site_url );
@@ -358,6 +375,16 @@ wp( 'rewrite', 'structure', '', '--quiet' );
 foreach ( array( '/?p=1', '/wp-json/jetpack/v4/ping?p=1', '/wp-json/wp/v2/posts', '/?rest_route=/wp/v2/posts', '/?x=wp-login.php' ) as $path ) {
 	check_blocked( $path, array(), ' without pretty permalinks' );
 }
+
+$response = request( '/index.php?rest_route=/wp/v2/users/me', $reader_cookies + array( 'headers' => array( "X-WP-Nonce: $nonce" ) ) );
+check( 200 === $response->status, 'a subscriber can use wp/v2 with a nonce without pretty permalinks', $response );
+check( false !== strpos( request( '/?rest_route=/jetpack/v4/ping' )->body, 'jetpack answered' ), 'Jetpack still answers without pretty permalinks' );
+check_blocked( '/?rest_route=/wp/v2/posts', $reader_cookies, ' for a subscriber without a nonce' );
+foreach ( array( '/?rest_route=/jetpack/v4/ping' => array( 'body' => 'rest_route=/wp/v2/posts' ), '/?rest_route=/jetpack/../wp/v2/posts' => array() ) as $path => $options ) {
+	$response = request( $path, $options );
+	check( ! leaks( $response ) && 200 !== $response->status, "$path shows no content without pretty permalinks" . ( $options ? ' with a route in the body' : '' ), $response );
+}
+check_blocked( '/?rest_route[]=/jetpack/v4/ping&p=1' );
 
 $page = wp( 'post', 'list', '--post_type=page', '--name=my-account', '--field=ID' );
 allow_urls( "/my-login\n/?page_id=$page" );

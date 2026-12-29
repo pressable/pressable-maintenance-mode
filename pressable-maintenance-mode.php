@@ -156,7 +156,8 @@ function maintenance_mode_relative_path($path) {
         $path = trim(substr($path, strlen($home)), '/');
     }
 
-    return 'index.php' === $path ? '' : $path;
+    // WordPress serves /index.php/my-login as /my-login, and some permalink settings put index.php in every address.
+    return (string) preg_replace('#\Aindex\.php(/+|\z)#', '', $path);
 }
 
 // Whether a REST route stays available: Jetpack's own for everyone, because WordPress.com calls them to connect
@@ -169,16 +170,22 @@ function maintenance_mode_is_core_route($route) {
     return 1 === preg_match('#\A/wp/v2(/|\z)#', $route);
 }
 
-// Whether the path looks like one of those REST routes. This only postpones the decision to
-// maintenance_mode_check_rest_request, because the path does not settle which route WordPress will run.
-function maintenance_mode_is_rest_path($path) {
-    $parts = explode('/' . rest_get_url_prefix() . '/', $path, 2);
-
-    if ('index.php' !== maintenance_mode_requested_script() || !isset($parts[1])) {
+// Whether the request looks like one for those REST routes. This only postpones the decision to
+// maintenance_mode_check_rest_request, because the URL does not settle which route WordPress will run.
+function maintenance_mode_is_rest_request($path) {
+    if ('index.php' !== maintenance_mode_requested_script()) {
         return false;
     }
 
-    return maintenance_mode_is_jetpack_route('/' . $parts[1]) || maintenance_mode_is_core_route('/' . $parts[1]);
+    $parts = explode('/' . rest_get_url_prefix() . '/', $path, 2);
+    $route = isset($parts[1]) ? '/' . $parts[1] : '';
+
+    // Without pretty permalinks, REST addresses look like /index.php?rest_route=/wp/v2/posts.
+    if (isset($_GET['rest_route'])) {
+        $route = $_GET['rest_route'];
+    }
+
+    return is_string($route) && (maintenance_mode_is_jetpack_route($route) || maintenance_mode_is_core_route($route));
 }
 
 // Runs once WordPress has resolved the request. A rest_route in the query string or body overrides the path, and
@@ -322,16 +329,17 @@ function wp_maintenance_mode() {
         return;
     }
 
-    // Allow the admin area, which asks visitors to log in. This includes admin-ajax.php, which login plugins
-    // use before the visitor has logged in.
-    if (is_admin()) {
+    // Allow the admin area. Its screens ask visitors to log in, but admin-ajax.php and admin-post.php also run what
+    // plugins and themes offer to visitors who are not logged in, which login plugins rely on. The database repair
+    // screen is not part of is_admin() and needs no login, because a damaged database can prevent it.
+    if (is_admin() || defined('WP_REPAIRING')) {
         return;
     }
 
     // Split at the first question mark, as WordPress does. parse_url() misreads a path that starts with two slashes.
     $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
 
-    if (maintenance_mode_is_rest_path($path)) {
+    if (maintenance_mode_is_rest_request($path)) {
         // Priority 0 runs before WordPress serves the REST request at 10.
         add_action('parse_request', 'maintenance_mode_check_rest_request', 0);
         return;
@@ -354,6 +362,11 @@ function wp_maintenance_mode() {
             }
         }, 0);
         add_filter('pre_handle_404', 'maintenance_mode_check_found_post', 0);
+
+        // When it finds no post, WordPress looks for one with a similar or former name and redirects to it, which
+        // would tell visitors the address of a hidden post.
+        add_filter('do_redirect_guess_404_permalink', '__return_false');
+        add_filter('old_slug_redirect_url', '__return_false');
         return;
     }
 
