@@ -4,7 +4,7 @@ Plugin Name: Maintenance Mode
 Plugin URI: https://github.com/pressable/pressable-maintenance-mode
 Description: Effortlessly enable maintenance mode on your website with customizable access rules. When activated, non-logged-in visitors or users without editing privileges are greeted with a stylish, user-friendly notice indicating that the website is undergoing maintenance.
 Author: Pressable
-Version: 1.0.7
+Version: 1.0.8
 Author URI: https://pressable.com/
 License: GPL2
 */
@@ -45,7 +45,8 @@ function maintenance_mode_get_allowed_urls() {
     // Check for WP Hide & Security Enhancer plugin's custom login URL
     $whl_page = get_option('whl_page');
     if (!empty($whl_page)) {
-        $allowed_urls[] = $whl_page;
+        // Without pretty permalinks its login page is /?slug instead of /slug
+        $allowed_urls[] = get_option('permalink_structure') ? $whl_page : '?' . $whl_page;
     }
     
     return $allowed_urls;
@@ -89,7 +90,7 @@ function maintenance_mode_custom_login_urls_input() {
     $options = get_option('maintenance_mode_options');
     $value = isset($options['custom_login_urls']) ? $options['custom_login_urls'] : '';
     echo '<textarea id="custom_login_urls" name="maintenance_mode_options[custom_login_urls]" rows="5" cols="50">' . esc_textarea($value) . '</textarea>';
-    echo '<p class="description">Enter one URL per line. These will be accessible during maintenance mode.</p>';
+    echo '<p class="description">Enter one URL per line, for example /my-login. Each URL and the pages below it will be accessible during maintenance mode.</p>';
 }
 
 // Validate settings
@@ -128,196 +129,329 @@ function maintenance_mode_settings_page() {
     <?php
 }
 
-// Activate WordPress Maintenance Mode
-function wp_maintenance_mode() {
-    // Check if headers have already been sent
-    if (headers_sent()) {
+// The PHP file the web server is running. SCRIPT_FILENAME is set by the server, while REQUEST_URI, PHP_SELF
+// and WordPress's $pagenow can all contain text the visitor chose.
+function maintenance_mode_requested_script() {
+    return basename(isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '');
+}
+
+// The requested path below the site's home URL, decoded and without slashes at either end. Null when the path
+// contains dot segments, which could make it look like it starts with an allowed URL.
+function maintenance_mode_relative_path($path) {
+    $path = trim(rawurldecode($path), '/');
+    $home = trim((string) wp_parse_url(home_url(), PHP_URL_PATH), '/');
+
+    if (preg_match('#(^|/)\.\.?(/|$)#', $path)) {
+        return null;
+    }
+
+    if ('' !== $home && 0 === strpos($path . '/', $home . '/')) {
+        $path = trim(substr($path, strlen($home)), '/');
+    }
+
+    return $path;
+}
+
+// Whether a REST route stays available: Jetpack's own for everyone, because WordPress.com calls them to connect
+// the site, and wp/v2 for callers who are signed in (see maintenance_mode_require_rest_login).
+function maintenance_mode_is_jetpack_route($route) {
+    return 1 === preg_match('#\A/jetpack(-[a-z0-9-]+)?(/|\z)#', $route);
+}
+
+function maintenance_mode_is_core_route($route) {
+    return 1 === preg_match('#\A/wp/v2(/|\z)#', $route);
+}
+
+// Whether the path looks like one of those REST routes. This only postpones the decision to
+// maintenance_mode_check_rest_request, because the path does not settle which route WordPress will run.
+function maintenance_mode_is_rest_path($path) {
+    $parts = explode('/' . rest_get_url_prefix() . '/', $path, 2);
+
+    if ('index.php' !== maintenance_mode_requested_script() || !isset($parts[1])) {
+        return false;
+    }
+
+    return maintenance_mode_is_jetpack_route('/' . $parts[1]) || maintenance_mode_is_core_route('/' . $parts[1]);
+}
+
+// Runs once WordPress has resolved the request. A rest_route in the query string or body overrides the path, and
+// without pretty permalinks the path is ignored, so the resolved route decides.
+function maintenance_mode_check_rest_request($wp) {
+    $route = isset($wp->query_vars['rest_route']) ? $wp->query_vars['rest_route'] : '';
+
+    if (is_string($route) && maintenance_mode_is_jetpack_route($route)) {
         return;
     }
 
+    if (!is_string($route) || !maintenance_mode_is_core_route($route)) {
+        maintenance_mode_show_page();
+    }
+
+    // WordPress recognises application passwords and Jetpack's signed requests only while it serves the REST
+    // request, so whether the caller is signed in is not known until then.
+    add_filter('rest_authentication_errors', 'maintenance_mode_note_rest_authentication', 99);
+    add_filter('rest_authentication_errors', 'maintenance_mode_require_rest_login', PHP_INT_MAX);
+    add_filter('rest_send_nocache_headers', '__return_true');
+}
+
+// Priority 99 runs just before WordPress's cookie check, which answers true for anonymous callers as well. A true
+// before it means another method, such as Jetpack's signature, accepted the request.
+function maintenance_mode_note_rest_authentication($result) {
+    $GLOBALS['maintenance_mode_rest_authenticated'] = true === $result;
+
+    return $result;
+}
+
+function maintenance_mode_require_rest_login($result) {
+    if (is_wp_error($result) || !empty($GLOBALS['maintenance_mode_rest_authenticated']) || is_user_logged_in()) {
+        return $result;
+    }
+
+    return new WP_Error(
+        'maintenance_mode',
+        'This website is currently running a brief maintenance.',
+        array('status' => 503)
+    );
+}
+
+// Finds the allowed URL that a path belongs to: the URL itself or a page below it.
+// Returns the query arguments that URL names, or null when no allowed URL matches.
+function maintenance_mode_match_allowed_url($path) {
+    $path = maintenance_mode_relative_path($path);
+
+    if (null === $path) {
+        return null;
+    }
+
+    foreach (maintenance_mode_get_allowed_urls() as $url) {
+        $parts = explode('?', preg_replace('#\Ahttps?://[^/?]+#i', '', $url), 2);
+        $allowed_path = maintenance_mode_relative_path($parts[0]);
+        parse_str(isset($parts[1]) ? $parts[1] : '', $arguments);
+
+        // An entry for the home page covers that page alone, or it would match the whole site.
+        $covers_path = $path === $allowed_path
+            || ('' !== (string) $allowed_path && 0 === strpos($path, $allowed_path . '/'));
+
+        if ($covers_path && maintenance_mode_has_arguments($arguments)) {
+            return $arguments;
+        }
+    }
+
+    return null;
+}
+
+function maintenance_mode_has_arguments($arguments) {
+    foreach ($arguments as $name => $value) {
+        if (!isset($_GET[$name]) || ('' !== $value && wp_unslash($_GET[$name]) !== $value)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Activate WordPress Maintenance Mode
+function wp_maintenance_mode() {
     // Allow users with edit_themes capability
     if (current_user_can('edit_themes')) {
         return;
     }
 
-    // Allow XML-RPC
-    if (strpos($_SERVER['REQUEST_URI'], 'xmlrpc.php') !== false) {
+    $script = maintenance_mode_requested_script();
+
+    // Allow XML-RPC, which Jetpack uses
+    if ('xmlrpc.php' === $script) {
         return;
     }
 
-    // Allow Jetpack
-    if (strpos($_SERVER['REQUEST_URI'], 'wp-json/jetpack') !== false) {
+    // Allow the login page. WPS Hide Login changes $pagenow when wp-login.php is hidden, and then shows the
+    // site's own 404 page there, so both have to agree.
+    if ('wp-login.php' === $script && 'wp-login.php' === $GLOBALS['pagenow']) {
         return;
     }
 
-    // Allow REST API login (optional)
-    if (strpos($_SERVER['REQUEST_URI'], 'wp-json/wp/v2') !== false) {
+    // Allow the admin area, which asks visitors to log in. This includes admin-ajax.php, which login plugins
+    // use before the visitor has logged in.
+    if (is_admin()) {
         return;
     }
 
-    // Allow standard WordPress login and admin
-    if (strpos($_SERVER['REQUEST_URI'], 'wp-login.php') !== false || 
-        strpos($_SERVER['REQUEST_URI'], 'wp-admin') !== false) {
+    // Split at the first question mark, as WordPress does. parse_url() misreads a path that starts with two slashes.
+    $path = explode('?', $_SERVER['REQUEST_URI'], 2)[0];
+
+    if (maintenance_mode_is_rest_path($path)) {
+        // Priority 0 runs before WordPress serves the REST request at 10.
+        add_action('parse_request', 'maintenance_mode_check_rest_request', 0);
         return;
     }
 
     // Check all allowed URLs including those from WP Hide plugin
-    $allowed_urls = maintenance_mode_get_allowed_urls();
-    foreach ($allowed_urls as $url) {
-        if (!empty($url) && strpos($_SERVER['REQUEST_URI'], $url) !== false) {
-            return;
-        }
+    $arguments = maintenance_mode_match_allowed_url($path);
+
+    if (null !== $arguments) {
+        // Query arguments such as ?p=1 make WordPress show other content at the allowed address. Login plugins
+        // have answered by now, so only a request for an ordinary page gets this far.
+        add_action('parse_request', function ($wp) use ($arguments) {
+            $selectors = array_diff($wp->public_query_vars, array_keys($arguments), array('error'));
+
+            if (array_intersect($selectors, array_keys($_GET + $_POST))) {
+                maintenance_mode_show_page();
+            }
+        }, 0);
+        return;
     }
 
-    // If the current user does not have the capability to edit themes or is not logged in
-    if (!current_user_can('edit_themes') || !is_user_logged_in()) {
-        // Send a raw HTTP header to control the cache settings for the response being sent back to the client/browser
-        @header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
-        // The following header is specifying cache controls as well:
-        // - post-check: The freshness of the content directly after a POST request, set to 0 to prevent caching post-request.
-        // - pre-check: Similar to post-check but for pre-request content freshness, also set to 0 to avoid caching.
-        // The second parameter, false, indicates that this header should not replace a header previously set, which can allow multiple headers of the same type to be sent.
-        @header("Cache-Control: post-check=0, pre-check=0", false);
-          // The "Pragma: no-cache" header is utilized to ensure backward compatibility with HTTP/1.0 caches and clients,
-        // instructing them not to cache the response as well. While generally overridden by the Cache-Control header in HTTP/1.1,
-        // it's often used as an extra measure to prevent caching in older clients.
-        @header("Pragma: no-cache");
+    maintenance_mode_show_page();
+}
 
-        wp_die(
-            '<style>
-                /* Remove body border set by WordPress core wp_die */
-                body {
-                    border: none;
+// Send the maintenance page and stop
+function maintenance_mode_show_page() {
+    // Send a raw HTTP header to control the cache settings for the response being sent back to the client/browser
+    @header("Cache-Control: no-store, no-cache, must-revalidate, max-age=0");
+    // The following header is specifying cache controls as well:
+    // - post-check: The freshness of the content directly after a POST request, set to 0 to prevent caching post-request.
+    // - pre-check: Similar to post-check but for pre-request content freshness, also set to 0 to avoid caching.
+    // The second parameter, false, indicates that this header should not replace a header previously set, which can allow multiple headers of the same type to be sent.
+    @header("Cache-Control: post-check=0, pre-check=0", false);
+      // The "Pragma: no-cache" header is utilized to ensure backward compatibility with HTTP/1.0 caches and clients,
+    // instructing them not to cache the response as well. While generally overridden by the Cache-Control header in HTTP/1.1,
+    // it's often used as an extra measure to prevent caching in older clients.
+    @header("Pragma: no-cache");
+
+    wp_die(
+        '<style>
+            /* Remove body border set by WordPress core wp_die */
+            body {
+                border: none;
+            }
+            
+            #error-page {
+                margin: 0 !important;
+                width: 100%;
+                max-width: 100%;
+                height: 100vh;
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                padding: 0;
+                background-color: #3454D1;
+            }
+
+            /* unvisited link */
+            a:link {
+                color: #FFFFFF;
+                text-decoration: underline;
+            }
+
+            /* visited link */
+            a:visited {
+                color: #FFFFFF;
+                text-decoration: underline;
+            }
+
+            /* mouse over link */
+            a:hover {
+                color: #FFFFFF;
+            }
+
+            /* selected link */
+            a:active {
+                color: #FFFFFF;
+                text-decoration: underline;
+            }
+
+            .press-maintenance {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                align-items: center;
+                padding: 0 1em;
+            }
+
+            .press-maintenance h1 {
+                border: none;
+                font-size: 3em;
+                color: #ffffff;
+                text-align: center;
+            }
+
+            .press-maintenance p {
+                font-size: 1.4em !important;
+                margin-top: 10px !important;
+                color: #ffffff;
+                text-align: center;
+            }
+
+            .spinner {
+                -webkit-animation: rotate 2s linear infinite;
+                        animation: rotate 2s linear infinite;
+                z-index: 2;
+                position: relative;
+                width: 50px;
+                height: 50px;
+              }
+              .spinner .path {
+                stroke: #93bfec;
+                stroke-linecap: round;
+                -webkit-animation: dash 1.5s ease-in-out infinite;
+                        animation: dash 1.5s ease-in-out infinite;
+              }
+              
+              @-webkit-keyframes rotate {
+                100% {
+                  transform: rotate(360deg);
                 }
-                
-                #error-page {
-                    margin: 0 !important;
-                    width: 100%;
-                    max-width: 100%;
-                    height: 100vh;
-                    display: flex;
-                    justify-content: center;
-                    align-items: center;
-                    padding: 0;
-                    background-color: #3454D1;
+              }
+              
+              @keyframes rotate {
+                100% {
+                  transform: rotate(360deg);
                 }
-
-                /* unvisited link */
-                a:link {
-                    color: #FFFFFF;
-                    text-decoration: underline;
+              }
+              @-webkit-keyframes dash {
+                0% {
+                  stroke-dasharray: 1, 150;
+                  stroke-dashoffset: 0;
                 }
-
-                /* visited link */
-                a:visited {
-                    color: #FFFFFF;
-                    text-decoration: underline;
+                50% {
+                  stroke-dasharray: 90, 150;
+                  stroke-dashoffset: -35;
                 }
-
-                /* mouse over link */
-                a:hover {
-                    color: #FFFFFF;
+                100% {
+                  stroke-dasharray: 90, 150;
+                  stroke-dashoffset: -124;
                 }
-
-                /* selected link */
-                a:active {
-                    color: #FFFFFF;
-                    text-decoration: underline;
+              }
+              @keyframes dash {
+                0% {
+                  stroke-dasharray: 1, 150;
+                  stroke-dashoffset: 0;
                 }
-
-                .press-maintenance {
-                    display: flex;
-                    flex-wrap: wrap;
-                    justify-content: center;
-                    align-items: center;
-                    padding: 0 1em;
+                50% {
+                  stroke-dasharray: 90, 150;
+                  stroke-dashoffset: -35;
                 }
-
-                .press-maintenance h1 {
-                    border: none;
-                    font-size: 3em;
-                    color: #ffffff;
-                    text-align: center;
+                100% {
+                  stroke-dasharray: 90, 150;
+                  stroke-dashoffset: -124;
                 }
+              }
+        </style>
 
-                .press-maintenance p {
-                    font-size: 1.4em !important;
-                    margin-top: 10px !important;
-                    color: #ffffff;
-                    text-align: center;
-                }
-
-                .spinner {
-                    -webkit-animation: rotate 2s linear infinite;
-                            animation: rotate 2s linear infinite;
-                    z-index: 2;
-                    position: relative;
-                    width: 50px;
-                    height: 50px;
-                  }
-                  .spinner .path {
-                    stroke: #93bfec;
-                    stroke-linecap: round;
-                    -webkit-animation: dash 1.5s ease-in-out infinite;
-                            animation: dash 1.5s ease-in-out infinite;
-                  }
-                  
-                  @-webkit-keyframes rotate {
-                    100% {
-                      transform: rotate(360deg);
-                    }
-                  }
-                  
-                  @keyframes rotate {
-                    100% {
-                      transform: rotate(360deg);
-                    }
-                  }
-                  @-webkit-keyframes dash {
-                    0% {
-                      stroke-dasharray: 1, 150;
-                      stroke-dashoffset: 0;
-                    }
-                    50% {
-                      stroke-dasharray: 90, 150;
-                      stroke-dashoffset: -35;
-                    }
-                    100% {
-                      stroke-dasharray: 90, 150;
-                      stroke-dashoffset: -124;
-                    }
-                  }
-                  @keyframes dash {
-                    0% {
-                      stroke-dasharray: 1, 150;
-                      stroke-dashoffset: 0;
-                    }
-                    50% {
-                      stroke-dasharray: 90, 150;
-                      stroke-dashoffset: -35;
-                    }
-                    100% {
-                      stroke-dasharray: 90, 150;
-                      stroke-dashoffset: -124;
-                    }
-                  }
-            </style>
-
-            <div class="press-maintenance">
-                <div>
-                    <h1>We will be right back!</h1>
-                    <p>This website is currently running a brief maintenance.</p>
-                    <div style="margin: 2em auto;text-align:center;">
-                        <svg class="spinner" viewBox="0 0 50 50">
-                            <circle class="path" cx="25" cy="25" r="20" fill="none" stroke-width="5"></circle>
-                        </svg>
-                    </div>
+        <div class="press-maintenance">
+            <div>
+                <h1>We will be right back!</h1>
+                <p>This website is currently running a brief maintenance.</p>
+                <div style="margin: 2em auto;text-align:center;">
+                    <svg class="spinner" viewBox="0 0 50 50">
+                        <circle class="path" cx="25" cy="25" r="20" fill="none" stroke-width="5"></circle>
+                    </svg>
                 </div>
-            </div>',
-            'Maintenance Mode', // Custom title for wp_die page
-            array('response' => 503)
-        );
-    }
+            </div>
+        </div>',
+        'Maintenance Mode', // Custom title for wp_die page
+        array('response' => 503)
+    );
 }
 
 // Attach the 'wp_maintenance_mode' function to the 'init' action hook.
