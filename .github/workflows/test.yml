@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint and tests (PHP ${{ matrix.php }}, WordPress ${{ matrix.wordpress }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - php: '8.1'
+            wordpress: '6.7'
+          - php: '8.4'
+            wordpress: latest
+
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          # The job runs PHP from the pull request, so keep the token out of the git config it can read.
+          persist-credentials: false
+
+      - name: Set up PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: wp-cli
+          ini-values: memory_limit=512M
+
+      - name: Lint PHP files
+        run: find . -name '*.php' -print0 | xargs -0 -n1 -- php -l
+
+      - name: Install WordPress
+        env:
+          SITE_DIR: ${{ runner.temp }}/site
+          WP_VERSION: ${{ matrix.wordpress }}
+        run: tests/integration/setup.sh
+
+      - name: Integration tests
+        run: php tests/integration/run.php "${{ runner.temp }}/site"

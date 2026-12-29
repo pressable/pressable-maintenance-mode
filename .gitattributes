@@ -1,0 +1,5 @@
+# Leave development files out of the archive that sites install.
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/tests export-ignore
