@@ -126,7 +126,7 @@ function maintenance_mode_requested_script() {
     return basename(isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '');
 }
 
-// Whether this request gets the login page. WPS Hide Login moves it to another address by setting $pagenow there, and
+// Whether this request is for the login page. WPS Hide Login moves it to another address by setting $pagenow there, and
 // by changing $pagenow for wp-login.php, which then shows the site's own 404 page. WordPress takes $pagenow from
 // PHP_SELF, so when PHP_SELF does not name wp-login.php, a plugin set $pagenow and not the visitor.
 function maintenance_mode_is_login_page() {
@@ -279,17 +279,10 @@ function wp_maintenance_mode() {
 
     $script = maintenance_mode_requested_script();
 
-    // Allow XML-RPC, which Jetpack uses
-    if ('xmlrpc.php' === $script) {
-        return;
-    }
-
-    // Allow scheduled tasks. The script shows nothing.
-    if ('wp-cron.php' === $script) {
-        return;
-    }
-
-    if (maintenance_mode_is_login_page()) {
+    // Allow XML-RPC, which Jetpack uses, scheduled tasks and the login page. None of them looks up a page of the site
+    // unless another plugin makes it, as WPS Hide Login does for some requests.
+    if (in_array($script, array('xmlrpc.php', 'wp-cron.php'), true) || maintenance_mode_is_login_page()) {
+        add_action('parse_request', 'maintenance_mode_show_page', 0);
         return;
     }
 

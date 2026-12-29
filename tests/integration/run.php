@@ -303,9 +303,15 @@ check( is_login_form( request( '/side-door/?redirect_to=%2Fwp-admin%2F' ) ), 'it
 check_blocked( '/wp-login.php', array(), ' while hidden' );
 check_blocked( '/?x=side-door' );
 check_blocked( '/hello-world/?side-door' );
+check_blocked( '/side-door/?action=postpass&name=hello-world', array( 'body' => 'post_password=x' ), ' when that plugin does not answer' );
 wp( 'rewrite', 'structure', '', '--quiet' );
 check( is_login_form( request( '/?side-door' ) ), 'its login page opens without pretty permalinks' );
 check_blocked( '/?side-door=1', array(), ' without pretty permalinks' );
+check_blocked( '/?side-door&action=postpass&p=1', array( 'body' => 'post_password=x' ), ' when that plugin does not answer' );
+foreach ( array( '/wp-cron.php', '/xmlrpc.php', '/wp-login.php', '/wp-admin/admin-ajax.php', '/wp-json/jetpack/v4/ping' ) as $path ) {
+	$response = request( "$path?x=wp-login.php&p=1" );
+	check( ! leaks( $response ), "$path?x=wp-login.php&p=1 does not show the post that plugin looks up", $response );
+}
 check_blocked( '/index.php/wp-login.php?side-door=1', array(), ' without pretty permalinks' );
 wp( 'plugin', 'deactivate', 'wps-hide-login', '--quiet' );
 check_blocked( '/?side-door', array(), ' without pretty permalinks once that plugin is off' );
