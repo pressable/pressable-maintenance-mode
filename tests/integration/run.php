@@ -293,6 +293,12 @@ foreach ( array( 'https://auth.example.com', 'https://auth.example.com/', 'https
 	check_blocked( '/my-account/', array(), " when the setting is $setting" );
 }
 
+foreach ( array( '#/my-account', '# Staff login' ) as $setting ) {
+	allow_urls( $setting );
+	check_blocked( '/', array(), " when the setting is $setting" );
+	check_blocked( '/my-account/', array(), " when the setting is $setting" );
+}
+
 allow_urls( '/my-account?p=' );
 check_blocked( '/my-account/?p=1', array(), ' when the setting is /my-account?p=' );
 

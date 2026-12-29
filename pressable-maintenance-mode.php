@@ -221,10 +221,15 @@ function maintenance_mode_require_rest_login($result) {
     );
 }
 
-// The path and query string of an allowed URL, or null when it is on another site. An external login service can be
-// listed, and a copied site can still list the address it was copied from.
+// The path and query string of an allowed URL, or null when it names no page of this site. An external login service
+// can be listed, a copied site can still list the address it was copied from, and a line can start with # as a note.
 function maintenance_mode_local_url($url) {
     $url = explode('#', $url, 2)[0];
+
+    // An empty path would stand for the home page.
+    if ('' === $url) {
+        return null;
+    }
 
     if (!preg_match('#\Ahttps?://([^/?]*)(.*)\z#is', $url, $parts)) {
         return $url;
