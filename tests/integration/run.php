@@ -146,6 +146,15 @@ if ( 50 === $attempt || ! proc_get_status( $server )['running'] ) {
 	exit( 2 );
 }
 
+// First, because WordPress refuses a second cron run for a minute after another request started one.
+echo "\nScheduled tasks\n";
+
+wp( 'option', 'update', 'test_cron_runs', '0', '--quiet' );
+wp( 'cron', 'event', 'schedule', 'test_cron', 'now', '--quiet' );
+$cron = request( '/wp-cron.php' );
+check( '1' === wp( 'option', 'get', 'test_cron_runs' ), 'wp-cron.php runs them', $cron );
+check( '' === $cron->body, 'wp-cron.php shows nothing' );
+
 echo "\nVisitors see the maintenance page\n";
 
 $home = request( '/' );
@@ -254,6 +263,28 @@ foreach ( array( '/', '/?x=/my-account', '/hello-world/?x=my-account', '/my-acco
 }
 check_blocked( '/my-account/', array( 'body' => 'p=1' ), ' with content chosen in the body' );
 
+$page  = wp( 'post', 'list', '--post_type=page', '--name=my-account', '--field=ID' );
+$below = wp( 'post', 'create', '--post_type=page', '--post_status=publish', '--post_name=lost-password', "--post_parent=$page", '--post_title=Reset', '--post_content=Reset here', '--porcelain' );
+allow_urls( '/my-account' );
+
+foreach ( array( '/%postname%/', '/%category%/%postname%/' ) as $structure ) {
+	wp( 'rewrite', 'structure', $structure, '--quiet' );
+	check( 200 === request( '/my-account/' )->status, "/my-account/ opens with $structure permalinks" );
+	$response = request( '/my-account/lost-password/' );
+	check( 200 === $response->status && false !== strpos( $response->body, 'Reset here' ), "a page below it opens with $structure permalinks", $response );
+
+	foreach ( array( '/my-account/hello-world/', '/my-account/hello-world/feed/', '/my-account/hello-world/embed/' ) as $path ) {
+		check( ! leaks( request( $path ) ) && ! leaks( request( $path, array( 'body' => 'x=1' ) ) ), "$path does not show the post with $structure permalinks" );
+	}
+}
+
+wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
+wp( 'post', 'delete', $below, '--force', '--quiet' );
+
+allow_urls( '/virtual-login' );
+$response = request( '/virtual-login/' );
+check( 200 === $response->status && false !== strpos( $response->body, 'Virtual sign in' ), 'a login page that is not a stored post opens', $response );
+
 allow_urls( '/?door=secret' );
 check( 200 === request( '/?door=secret' )->status, '/?door=secret opens when it is listed' );
 check_blocked( '/?door=wrong' );
@@ -265,6 +296,7 @@ wp( 'option', 'delete', 'maintenance_mode_options', '--quiet' );
 echo "\nWPS Hide Login\n";
 
 wp( 'plugin', 'activate', 'wps-hide-login', '--quiet' );
+check( is_login_form( request( '/login/' ) ), 'its default login page opens before its settings are saved' );
 wp( 'option', 'update', 'whl_page', 'side-door', '--quiet' );
 check( is_login_form( request( '/side-door/' ) ), 'its login page opens' );
 check( is_login_form( request( '/side-door/?redirect_to=%2Fwp-admin%2F' ) ), 'its login page opens with arguments' );
@@ -273,8 +305,14 @@ check_blocked( '/?x=side-door' );
 check_blocked( '/hello-world/?side-door' );
 wp( 'rewrite', 'structure', '', '--quiet' );
 check( is_login_form( request( '/?side-door' ) ), 'its login page opens without pretty permalinks' );
+check_blocked( '/?side-door=1', array(), ' without pretty permalinks' );
+check_blocked( '/index.php/wp-login.php?side-door=1', array(), ' without pretty permalinks' );
+wp( 'plugin', 'deactivate', 'wps-hide-login', '--quiet' );
+check_blocked( '/?side-door', array(), ' without pretty permalinks once that plugin is off' );
+wp( 'plugin', 'activate', 'wps-hide-login', '--quiet' );
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
 wp( 'plugin', 'deactivate', 'wps-hide-login', '--quiet' );
+check_blocked( '/side-door/', array(), ' once that plugin is off' );
 check_blocked( '/side-door/?p=1', array(), ' once that plugin is off' );
 wp( 'option', 'delete', 'whl_page', '--quiet' );
 

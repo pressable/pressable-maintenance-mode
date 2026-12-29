@@ -26,11 +26,9 @@ function maintenance_mode_settings_link($links) {
     return $links;
 }
 
-// Get all allowed login URLs including those from WP Hide plugin
+// Get the custom login URLs from the settings
 function maintenance_mode_get_allowed_urls() {
     $allowed_urls = array();
-    
-    // Get custom URLs from settings
     $options = get_option('maintenance_mode_options');
     if (!empty($options['custom_login_urls'])) {
         $custom_urls = explode("\n", $options['custom_login_urls']);
@@ -40,13 +38,6 @@ function maintenance_mode_get_allowed_urls() {
                 $allowed_urls[] = $url;
             }
         }
-    }
-    
-    // Check for WP Hide & Security Enhancer plugin's custom login URL
-    $whl_page = get_option('whl_page');
-    if (!empty($whl_page)) {
-        // Without pretty permalinks its login page is /?slug instead of /slug
-        $allowed_urls[] = get_option('permalink_structure') ? $whl_page : '?' . $whl_page;
     }
     
     return $allowed_urls;
@@ -76,11 +67,11 @@ function maintenance_mode_register_settings() {
 function maintenance_mode_section_text() {
     echo '<p>Enter custom login URLs (one per line) that should be accessible during maintenance mode.</p>';
     
-    // Show detected WP Hide login URL if available
+    // Show the login URL of the WPS Hide Login plugin if there is one
     $whl_page = get_option('whl_page');
     if (!empty($whl_page)) {
         echo '<div class="notice notice-info inline"><p>';
-        echo 'Detected WP Hide login URL: <code>' . esc_html($whl_page) . '</code> (automatically allowed)';
+        echo 'Detected WPS Hide Login URL: <code>' . esc_html($whl_page) . '</code> (automatically allowed while that plugin is active)';
         echo '</p></div>';
     }
 }
@@ -133,6 +124,18 @@ function maintenance_mode_settings_page() {
 // and WordPress's $pagenow can all contain text the visitor chose.
 function maintenance_mode_requested_script() {
     return basename(isset($_SERVER['SCRIPT_FILENAME']) ? $_SERVER['SCRIPT_FILENAME'] : '');
+}
+
+// Whether this request gets the login page. WPS Hide Login moves it to another address by setting $pagenow there, and
+// by changing $pagenow for wp-login.php, which then shows the site's own 404 page. WordPress takes $pagenow from
+// PHP_SELF, so when PHP_SELF does not name wp-login.php, a plugin set $pagenow and not the visitor.
+function maintenance_mode_is_login_page() {
+    if ('wp-login.php' !== $GLOBALS['pagenow']) {
+        return false;
+    }
+
+    return 'wp-login.php' === maintenance_mode_requested_script()
+        || false === stripos($_SERVER['PHP_SELF'], 'wp-login.php');
 }
 
 // The requested path below the site's home URL, decoded and without slashes at either end. Null when the path
@@ -240,6 +243,23 @@ function maintenance_mode_match_allowed_url($path) {
     return null;
 }
 
+// Depending on the permalink settings, WordPress can find a post at an address below an allowed URL although the post
+// lives elsewhere, for example /my-login/hello-world. The post's own address decides.
+function maintenance_mode_check_found_post() {
+    $post = get_queried_object();
+
+    // Login plugins can show a page that is not stored in the database and has no address of its own.
+    if (!is_singular() || !$post instanceof WP_Post || !$post->ID || !get_post_status($post->ID)) {
+        return;
+    }
+
+    $path = (string) wp_parse_url(get_permalink($post->ID), PHP_URL_PATH);
+
+    if (null === maintenance_mode_match_allowed_url($path)) {
+        maintenance_mode_show_page();
+    }
+}
+
 function maintenance_mode_has_arguments($arguments) {
     foreach ($arguments as $name => $value) {
         if (!isset($_GET[$name]) || ('' !== $value && wp_unslash($_GET[$name]) !== $value)) {
@@ -264,9 +284,12 @@ function wp_maintenance_mode() {
         return;
     }
 
-    // Allow the login page. WPS Hide Login changes $pagenow when wp-login.php is hidden, and then shows the
-    // site's own 404 page there, so both have to agree.
-    if ('wp-login.php' === $script && 'wp-login.php' === $GLOBALS['pagenow']) {
+    // Allow scheduled tasks. The script shows nothing.
+    if ('wp-cron.php' === $script) {
+        return;
+    }
+
+    if (maintenance_mode_is_login_page()) {
         return;
     }
 
@@ -285,7 +308,6 @@ function wp_maintenance_mode() {
         return;
     }
 
-    // Check all allowed URLs including those from WP Hide plugin
     $arguments = maintenance_mode_match_allowed_url($path);
 
     if (null !== $arguments) {
@@ -298,6 +320,7 @@ function wp_maintenance_mode() {
                 maintenance_mode_show_page();
             }
         }, 0);
+        add_action('wp', 'maintenance_mode_check_found_post', 0);
         return;
     }
 
