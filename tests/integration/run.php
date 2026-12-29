@@ -308,6 +308,8 @@ wp( 'rewrite', 'structure', '', '--quiet' );
 check( is_login_form( request( '/?side-door' ) ), 'its login page opens without pretty permalinks' );
 check_blocked( '/?side-door=1', array(), ' without pretty permalinks' );
 check_blocked( '/?side-door&action=postpass&p=1', array( 'body' => 'post_password=x' ), ' when that plugin does not answer' );
+check_blocked( '/wp-comments-post.php?side-door&action=postpass', array( 'body' => 'post_password=x&comment=hi&author=a&email=a%40example.test&comment_post_ID=1' ), ' when that plugin does not answer' );
+check( '0' === wp( 'comment', 'list', '--author_email=a@example.test', '--format=count' ), 'no comment was posted through the login address' );
 foreach ( array( '/wp-cron.php', '/xmlrpc.php', '/wp-login.php', '/wp-admin/admin-ajax.php', '/wp-json/jetpack/v4/ping' ) as $path ) {
 	$response = request( "$path?x=wp-login.php&p=1" );
 	check( ! leaks( $response ), "$path?x=wp-login.php&p=1 does not show the post that plugin looks up", $response );

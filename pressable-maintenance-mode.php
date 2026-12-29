@@ -129,13 +129,16 @@ function maintenance_mode_requested_script() {
 // Whether this request is for the login page. WPS Hide Login moves it to another address by setting $pagenow there, and
 // by changing $pagenow for wp-login.php, which then shows the site's own 404 page. WordPress takes $pagenow from
 // PHP_SELF, so when PHP_SELF does not name wp-login.php, a plugin set $pagenow and not the visitor.
+// Without pretty permalinks that plugin sets it for any script, but only index.php serves the moved page.
 function maintenance_mode_is_login_page() {
     if ('wp-login.php' !== $GLOBALS['pagenow']) {
         return false;
     }
 
-    return 'wp-login.php' === maintenance_mode_requested_script()
-        || false === stripos($_SERVER['PHP_SELF'], 'wp-login.php');
+    $script = maintenance_mode_requested_script();
+
+    return 'wp-login.php' === $script
+        || ('index.php' === $script && false === stripos($_SERVER['PHP_SELF'], 'wp-login.php'));
 }
 
 // The requested path below the site's home URL, decoded and without slashes at either end, so empty for the home page.
