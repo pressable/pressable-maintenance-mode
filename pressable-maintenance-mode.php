@@ -129,7 +129,8 @@ function maintenance_mode_requested_script() {
 // Whether this request is for the login page. WPS Hide Login moves it to another address by setting $pagenow there, and
 // by changing $pagenow for wp-login.php, which then shows the site's own 404 page. WordPress takes $pagenow from
 // PHP_SELF, so when PHP_SELF does not name wp-login.php, a plugin set $pagenow and not the visitor.
-// Without pretty permalinks that plugin sets it for any script, but only index.php serves the moved page.
+// Without pretty permalinks that plugin also sets it when another script is requested with its slug. The address it
+// gives out is served by index.php, so nothing else is accepted.
 function maintenance_mode_is_login_page() {
     if ('wp-login.php' !== $GLOBALS['pagenow']) {
         return false;
@@ -220,8 +221,23 @@ function maintenance_mode_require_rest_login($result) {
     );
 }
 
-// Finds the allowed URL that a path belongs to: the URL itself or a page below it.
-// Returns the query arguments that URL names, or null when no allowed URL matches.
+// The path and query string of an allowed URL, or null when it is on another site. An external login service can be
+// listed, and a copied site can still list the address it was copied from.
+function maintenance_mode_local_url($url) {
+    $url = explode('#', $url, 2)[0];
+
+    if (!preg_match('#\Ahttps?://([^/?]*)(.*)\z#is', $url, $parts)) {
+        return $url;
+    }
+
+    $home = wp_parse_url(home_url());
+    $home_host = $home['host'] . (isset($home['port']) ? ':' . $home['port'] : '');
+
+    return 0 === strcasecmp($parts[1], $home_host) ? $parts[2] : null;
+}
+
+// Finds the allowed URL that a path belongs to: the URL itself or a page below it. Returns the query arguments that
+// URL names, or null when no allowed URL matches. Of several matches, the one that names the most arguments counts.
 function maintenance_mode_match_allowed_url($path) {
     $path = maintenance_mode_relative_path($path);
 
@@ -229,8 +245,16 @@ function maintenance_mode_match_allowed_url($path) {
         return null;
     }
 
+    $matched = null;
+
     foreach (maintenance_mode_get_allowed_urls() as $url) {
-        $parts = explode('?', preg_replace('#\Ahttps?://[^/?]+#i', '', $url), 2);
+        $url = maintenance_mode_local_url($url);
+
+        if (null === $url) {
+            continue;
+        }
+
+        $parts = explode('?', $url, 2);
         $allowed_path = maintenance_mode_relative_path($parts[0]);
         parse_str(isset($parts[1]) ? $parts[1] : '', $arguments);
 
@@ -238,22 +262,24 @@ function maintenance_mode_match_allowed_url($path) {
         $covers_path = $path === $allowed_path
             || ('' !== (string) $allowed_path && 0 === strpos($path, $allowed_path . '/'));
 
-        if ($covers_path && maintenance_mode_has_arguments($arguments)) {
-            return $arguments;
+        if ($covers_path && maintenance_mode_has_arguments($arguments)
+            && (null === $matched || count($arguments) > count($matched))) {
+            $matched = $arguments;
         }
     }
 
-    return null;
+    return $matched;
 }
 
 // Depending on the permalink settings, WordPress can find a post at an address below an allowed URL although the post
-// lives elsewhere, for example /my-login/hello-world. The post's own address decides.
-function maintenance_mode_check_found_post() {
+// lives elsewhere, for example /my-login/hello-world. The post's own address decides. This runs on pre_handle_404, the
+// first hook after the main query, because WordPress can answer a request for a feed before it runs the wp hook.
+function maintenance_mode_check_found_post($handled) {
     $post = get_queried_object();
 
     // Login plugins can show a page that is not stored in the database and has no address of its own.
     if (!is_singular() || !$post instanceof WP_Post || !$post->ID || !get_post_status($post->ID)) {
-        return;
+        return $handled;
     }
 
     $path = (string) wp_parse_url(get_permalink($post->ID), PHP_URL_PATH);
@@ -261,11 +287,13 @@ function maintenance_mode_check_found_post() {
     if (null === maintenance_mode_match_allowed_url($path)) {
         maintenance_mode_show_page();
     }
+
+    return $handled;
 }
 
 function maintenance_mode_has_arguments($arguments) {
     foreach ($arguments as $name => $value) {
-        if (!isset($_GET[$name]) || ('' !== $value && wp_unslash($_GET[$name]) !== $value)) {
+        if (!isset($_GET[$name]) || wp_unslash($_GET[$name]) !== $value) {
             return false;
         }
     }
@@ -307,8 +335,7 @@ function wp_maintenance_mode() {
     $arguments = maintenance_mode_match_allowed_url($path);
 
     if (null !== $arguments) {
-        // Query arguments such as ?p=1 make WordPress show other content at the allowed address. Login plugins
-        // have answered by now, so only a request for an ordinary page gets this far.
+        // Query arguments such as ?p=1 make WordPress show other content at the allowed address.
         add_action('parse_request', function ($wp) use ($arguments, $path) {
             // Without pretty permalinks WordPress ignores the path and shows the home page at any address.
             if (!$wp->did_permalink && '' !== maintenance_mode_relative_path($path)) {
@@ -321,7 +348,7 @@ function wp_maintenance_mode() {
                 maintenance_mode_show_page();
             }
         }, 0);
-        add_action('wp', 'maintenance_mode_check_found_post', 0);
+        add_filter('pre_handle_404', 'maintenance_mode_check_found_post', 0);
         return;
     }
 
@@ -478,14 +505,6 @@ function maintenance_mode_show_page() {
     );
 }
 
-// Attach the 'wp_maintenance_mode' function to the 'init' action hook.
-// 'init' is a WordPress hook that triggers after WordPress has finished loading
-// but before any headers are sent. Utilizing 'init' for maintenance mode
-// means that our custom function 'wp_maintenance_mode' will be executed at
-// this point in the request, allowing us to intervene early in the process,
-// displaying a maintenance message and preventing further loading of WordPress
-// assets and execution of queries in an effort to save resources.
-
 // Initialize the plugin
 function maintenance_mode_init() {
     // Add settings link after plugin is loaded
@@ -496,6 +515,8 @@ function maintenance_mode_init() {
     add_action('admin_menu', 'maintenance_mode_add_settings_page');
     
     // Add maintenance mode check
-    add_action('init', 'wp_maintenance_mode', 0); // Priority 0 to run early
+    // Most requests are refused here, before WordPress looks up any content. The ones it cannot decide yet, such as
+    // REST requests, are checked again on later hooks.
+    add_action('init', 'wp_maintenance_mode', 0);
 }
 add_action('plugins_loaded', 'maintenance_mode_init');

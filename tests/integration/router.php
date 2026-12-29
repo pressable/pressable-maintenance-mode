@@ -13,6 +13,11 @@ $path      = rawurldecode( explode( '?', $_SERVER['REQUEST_URI'], 2 )[0] );
 $path      = preg_replace( '#/+#', '/', $path );
 $path_info = '';
 
+// Never look for a file outside the site.
+if ( false !== strpos( $path, '..' ) ) {
+	$path = '/index.php';
+}
+
 if ( preg_match( '#^(/.*?\.php)(/.*)$#s', $path, $parts ) && is_file( $root . $parts[1] ) ) {
 	list( , $path, $path_info ) = $parts;
 }

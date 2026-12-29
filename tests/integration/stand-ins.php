@@ -1,7 +1,7 @@
 <?php
 /**
  * Test fixture, installed as a must-use plugin. Stands in for Jetpack's REST routes and its signed
- * requests, counts runs of a scheduled task, shows a login page that is not a stored post, and prints output before the page when a test asks for it.
+ * requests, counts runs of a scheduled task, shows a login page that is not a stored post, raises a warning, and prints output before the page when a test asks for it.
  */
 
 add_action( 'rest_api_init', function () {
@@ -37,6 +37,10 @@ add_filter( 'the_posts', function ( $posts, $query ) {
 add_action( 'test_cron', function () {
 	update_option( 'test_cron_runs', 1 + (int) get_option( 'test_cron_runs' ) );
 } );
+
+if ( isset( $_SERVER['HTTP_X_TEST_WARNING'] ) ) {
+	trigger_error( 'test warning', E_USER_WARNING );
+}
 
 if ( get_option( 'test_early_output' ) && 'cli' !== php_sapi_name() ) {
 	echo 'stray output';

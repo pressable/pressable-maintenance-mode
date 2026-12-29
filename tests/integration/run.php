@@ -128,7 +128,7 @@ if ( @fsockopen( '127.0.0.1', $port ) ) {
 
 $log    = tempnam( sys_get_temp_dir(), 'maintenance-mode-server' );
 $server = proc_open(
-	array( PHP_BINARY, '-d', 'output_buffering=0', '-S', "127.0.0.1:$port", '-t', $site_dir, __DIR__ . '/router.php' ),
+	array( PHP_BINARY, '-d', 'output_buffering=0', '-d', 'log_errors=1', '-d', "error_log=$log", '-S', "127.0.0.1:$port", '-t', $site_dir, __DIR__ . '/router.php' ),
 	array( 1 => array( 'file', $log, 'a' ), 2 => array( 'file', $log, 'a' ) ),
 	$pipes
 );
@@ -146,7 +146,7 @@ if ( 50 === $attempt || ! proc_get_status( $server )['running'] ) {
 	exit( 2 );
 }
 
-// First, because WordPress refuses a second cron run for a minute after another request started one.
+// First, so that no other request can hold WordPress's cron lock.
 echo "\nScheduled tasks\n";
 
 wp( 'option', 'update', 'test_cron_runs', '0', '--quiet' );
@@ -171,6 +171,7 @@ echo "\nNaming an allowed address elsewhere in the URL does not open the site\n"
 foreach ( array( '/?x=wp-login.php', '/?x=wp-admin', '/?x=xmlrpc.php', '/?x=wp-json/jetpack', '/?x=wp-json/wp/v2', '/?x=/wp-json/jetpack/v4/ping' ) as $path ) {
 	check_blocked( $path );
 	check_blocked( '/hello-world' . $path );
+	check_blocked( '/my-account' . $path );
 }
 
 foreach ( array(
@@ -281,6 +282,27 @@ foreach ( array( '/%postname%/', '/%category%/%postname%/' ) as $structure ) {
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
 wp( 'post', 'delete', $below, '--force', '--quiet' );
 
+wp( 'rewrite', 'structure', '/%category%/%postname%/', '--quiet' );
+check_blocked( '/my-account/hello-world/feed/', array( 'headers' => array( 'If-Modified-Since: Fri, 01 Jan 2100 00:00:00 GMT' ) ), ' when the visitor has a cached copy' );
+wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
+
+$other_port = preg_replace( '/:\d+$/', ':1', $site_url );
+foreach ( array( 'https://auth.example.com', 'https://auth.example.com/', 'https://auth.example.com/my-account', "$other_port/my-account" ) as $setting ) {
+	allow_urls( $setting );
+	check_blocked( '/', array(), " when the setting is $setting" );
+	check_blocked( '/my-account/', array(), " when the setting is $setting" );
+}
+
+allow_urls( '/my-account?p=' );
+check_blocked( '/my-account/?p=1', array(), ' when the setting is /my-account?p=' );
+
+foreach ( array( "/my-account\n/my-account?year=2020", "/my-account?year=2020\n/my-account" ) as $setting ) {
+	allow_urls( $setting );
+	check( 503 !== request( '/my-account/?year=2020' )->status, '/my-account/?year=2020 opens when the setting is ' . json_encode( $setting ) );
+	check( 200 === request( '/my-account/' )->status, '/my-account/ opens when the setting is ' . json_encode( $setting ) );
+	check_blocked( '/my-account/?year=2021', array(), ' when the setting is ' . json_encode( $setting ) );
+}
+
 allow_urls( '/virtual-login' );
 $response = request( '/virtual-login/' );
 check( 200 === $response->status && false !== strpos( $response->body, 'Virtual sign in' ), 'a login page that is not a stored post opens', $response );
@@ -349,6 +371,8 @@ $response = request( '/hello-world/' );
 check( ! leaks( $response ) && false !== strpos( $response->body, 'We will be right back' ), 'output from another plugin does not open the site' );
 wp( 'option', 'delete', 'test_early_output', '--quiet' );
 
+request( '/', array( 'headers' => array( 'X-Test-Warning: 1' ) ) );
+check( false !== strpos( file_get_contents( $log ), 'PHP Warning:  test warning' ), 'PHP errors reach the log' );
 $errors = preg_grep( '/PHP (Fatal error|Warning|Notice|Deprecated):.*pressable-maintenance-mode/', file( $log ) );
 check( ! $errors, 'the plugin raises no PHP errors' . ( $errors ? ":\n" . implode( '', $errors ) : '' ) );
 

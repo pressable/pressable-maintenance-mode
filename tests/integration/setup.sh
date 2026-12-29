@@ -2,7 +2,8 @@
 #
 # Installs a real WordPress with this plugin active, for tests/integration/run.php.
 #
-# Needs PHP, WP-CLI and a MySQL/MariaDB server. It DROPS the database it is given.
+# Needs PHP, WP-CLI and a MySQL/MariaDB server. It DROPS the database it is given, so it only accepts a name that
+# starts with maintenance_mode_test, and only a site directory that is new or that it set up before.
 #
 #   SITE_DIR     where to install WordPress (default: a new temporary directory)
 #   SITE_URL     address it will be served on (default: http://127.0.0.1:8898)
@@ -15,6 +16,16 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 site_dir="${SITE_DIR:-$(mktemp -d)}"
 db_name="${TEST_DB_NAME:-maintenance_mode_test}"
+
+if [[ ! "$db_name" =~ ^maintenance_mode_test[a-z0-9_]*$ ]]; then
+	echo "TEST_DB_NAME has to start with maintenance_mode_test: $db_name" >&2
+	exit 1
+fi
+
+if [ -f "$site_dir/wp-config.php" ] && ! grep -q "'maintenance_mode_test" "$site_dir/wp-config.php"; then
+	echo "$site_dir holds another WordPress site." >&2
+	exit 1
+fi
 
 mkdir -p "$site_dir"
 cd "$site_dir"
