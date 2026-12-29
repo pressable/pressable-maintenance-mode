@@ -283,24 +283,61 @@ function maintenance_mode_match_allowed_url($path) {
     return $matched;
 }
 
-// Depending on the permalink settings, WordPress can find a post at an address below an allowed URL although the post
-// lives elsewhere, for example /my-login/hello-world. The post's own address decides. This runs on pre_handle_404, the
+// Depending on the permalink settings, WordPress can find content at an address below an allowed URL although it lives
+// elsewhere, for example /my-login/hello-world. The content's own address decides. This runs on pre_handle_404, the
 // first hook after the main query, because WordPress can answer a request for a feed before it runs the wp hook.
-function maintenance_mode_check_found_post($handled) {
-    $post = get_queried_object();
+function maintenance_mode_check_found_content($handled) {
+    global $wp_query;
 
-    // Login plugins can show a page that is not stored in the database and has no address of its own.
-    if (!is_singular() || !$post instanceof WP_Post || !$post->ID || !get_post_status($post->ID)) {
-        return $handled;
+    // A login plugin can make its page look singular and like a category at once, so the singular check comes first.
+    if (is_singular()) {
+        $is_allowed = maintenance_mode_is_allowed_post(get_queried_object());
+    } elseif (is_category() || is_tag() || is_tax()) {
+        // An address that names no category finds no posts, and a login plugin may still show its page there.
+        $is_allowed = maintenance_mode_is_term_address(get_queried_object())
+            || (!$wp_query->posts && !get_queried_object());
+    } else {
+        $is_allowed = true;
     }
 
-    $path = (string) wp_parse_url(get_permalink($post->ID), PHP_URL_PATH);
-
-    if (null === maintenance_mode_match_allowed_url($path)) {
+    if (!$is_allowed) {
         maintenance_mode_show_page();
     }
 
     return $handled;
+}
+
+function maintenance_mode_is_allowed_post($post) {
+    // Login plugins can show a page that is not stored in the database and has no address of its own.
+    if (!$post instanceof WP_Post || !$post->ID || !get_post_status($post->ID)) {
+        return true;
+    }
+
+    return maintenance_mode_is_allowed_address(get_permalink($post->ID));
+}
+
+// WordPress looks up a category by the last part of the path only, so the whole path has to be the category's own.
+function maintenance_mode_is_term_address($term) {
+    $link = $term instanceof WP_Term ? get_term_link($term) : null;
+
+    if (!is_string($link)) {
+        return false;
+    }
+
+    $path = maintenance_mode_relative_path(explode('?', $_SERVER['REQUEST_URI'], 2)[0]);
+    $term_path = maintenance_mode_relative_path((string) wp_parse_url($link, PHP_URL_PATH));
+
+    return 0 === strpos($path . '/', $term_path . '/');
+}
+
+function maintenance_mode_is_allowed_address($url) {
+    return null !== maintenance_mode_match_allowed_url((string) wp_parse_url((string) $url, PHP_URL_PATH));
+}
+
+// WordPress redirects to the post it takes a request for, for example one with a similar or former name. The address
+// of a hidden post would tell visitors about it.
+function maintenance_mode_check_redirect($url) {
+    return maintenance_mode_is_allowed_address($url) ? $url : false;
 }
 
 function maintenance_mode_has_arguments($arguments) {
@@ -361,12 +398,9 @@ function wp_maintenance_mode() {
                 maintenance_mode_show_page();
             }
         }, 0);
-        add_filter('pre_handle_404', 'maintenance_mode_check_found_post', 0);
-
-        // When it finds no post, WordPress looks for one with a similar or former name and redirects to it, which
-        // would tell visitors the address of a hidden post.
-        add_filter('do_redirect_guess_404_permalink', '__return_false');
-        add_filter('old_slug_redirect_url', '__return_false');
+        add_filter('pre_handle_404', 'maintenance_mode_check_found_content', 0);
+        add_filter('redirect_canonical', 'maintenance_mode_check_redirect', PHP_INT_MAX);
+        add_filter('old_slug_redirect_url', 'maintenance_mode_check_redirect', PHP_INT_MAX);
         return;
     }
 

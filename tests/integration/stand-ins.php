@@ -23,7 +23,7 @@ add_filter( 'rest_authentication_errors', function ( $result ) {
 
 // A login plugin that shows its form on a page that is not stored in the database.
 add_filter( 'the_posts', function ( $posts, $query ) {
-	if ( ! $query->is_main_query() || 'virtual-login' !== $query->get( 'pagename' ) && 'virtual-login' !== $query->get( 'name' ) ) {
+	if ( ! $query->is_main_query() || empty( $GLOBALS['wp'] ) || 'virtual-login' !== $GLOBALS['wp']->request ) {
 		return $posts;
 	}
 

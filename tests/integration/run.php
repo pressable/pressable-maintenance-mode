@@ -288,6 +288,24 @@ foreach ( array( '/%postname%/', '/%category%/%postname%/' ) as $structure ) {
 }
 wp( 'post', 'meta', 'delete', '1', '_wp_old_slug', '--quiet' );
 
+wp( 'rewrite', 'structure', '/%category%/%post_id%/', '--quiet' );
+$other = wp( 'post', 'list', '--post_type=page', '--name=sample-page', '--field=ID' );
+check( is_numeric( $other ), 'there is a page outside the allowed URL' );
+foreach ( array( "/my-account/x/$other/", '/my-account/x/1/', '/my-account/uncategorized/', '/my-account/uncategorized/feed/', '/my-account/nothing,uncategorized/' ) as $path ) {
+	$response = request( $path );
+	check( ! leaks( $response ) && empty( $response->headers['location'] ), "$path does not lead to other content", $response );
+}
+check( 200 === request( '/my-account/' )->status, '/my-account/ opens with /%category%/%post_id%/ permalinks' );
+allow_urls( '/virtual-login' );
+check( false !== strpos( request( '/virtual-login/' )->body, 'Virtual sign in' ), 'a login page that is not a stored post opens with /%category%/%post_id%/ permalinks' );
+allow_urls( '/category/uncategorized' );
+foreach ( array( '/category/uncategorized/', '/category/uncategorized/feed/' ) as $path ) {
+	$response = request( $path );
+	check( 200 === $response->status && leaks( $response ), "$path opens when the category is listed", $response );
+}
+check_blocked( '/category/uncategorized,uncategorized/' );
+allow_urls( '/my-account' );
+
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
 wp( 'post', 'delete', $below, '--force', '--quiet' );
 
