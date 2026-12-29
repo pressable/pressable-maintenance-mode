@@ -304,6 +304,21 @@ foreach ( array( '/category/uncategorized/', '/category/uncategorized/feed/' ) a
 	check( 200 === $response->status && leaks( $response ), "$path opens when the category is listed", $response );
 }
 check_blocked( '/category/uncategorized,uncategorized/' );
+
+$parent = wp( 'term', 'list', 'category', '--slug=uncategorized', '--field=term_id' );
+$child  = wp( 'term', 'create', 'category', 'members', "--parent=$parent", '--porcelain' );
+$member = wp( 'post', 'create', '--post_status=publish', '--post_title=For members', "--post_category=$child", '--porcelain' );
+allow_urls( '/category/uncategorized/members' );
+foreach ( array( '/category/uncategorized/members/', '/category/uncategorized/members/feed/', '/category/uncategorized/members/page/1/' ) as $path ) {
+	$response = request( $path );
+	check( ! leaks( $response ) && in_array( $response->status, array( 200, 301 ), true ), "$path opens when the child category is listed", $response );
+}
+foreach ( array( 'uncategorized/', 'uncategorized/feed/', 'members,uncategorized/', 'members,uncategorized/feed/', 'members%2Cuncategorized/', 'members+uncategorized/' ) as $path ) {
+	$response = request( "/category/uncategorized/members/$path" );
+	check( ! leaks( $response ) && 200 !== $response->status, "/category/uncategorized/members/$path shows no other category", $response );
+}
+wp( 'post', 'delete', $member, '--force', '--quiet' );
+wp( 'term', 'delete', 'category', $child, '--quiet' );
 allow_urls( '/my-account' );
 
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );

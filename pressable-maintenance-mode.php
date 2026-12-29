@@ -316,18 +316,23 @@ function maintenance_mode_is_allowed_post($post) {
     return maintenance_mode_is_allowed_address(get_permalink($post->ID));
 }
 
-// WordPress looks up a category by the last part of the path only, so the whole path has to be the category's own.
+// WordPress looks up categories by the last part of the path only, and that part can name several. So the category has to
+// be allowed itself, and only a page number or a feed can follow its address.
 function maintenance_mode_is_term_address($term) {
+    global $wp_rewrite;
+
     $link = $term instanceof WP_Term ? get_term_link($term) : null;
 
-    if (!is_string($link)) {
+    if (!is_string($link) || !maintenance_mode_is_allowed_address($link)) {
         return false;
     }
 
     $path = maintenance_mode_relative_path(explode('?', $_SERVER['REQUEST_URI'], 2)[0]);
     $term_path = maintenance_mode_relative_path((string) wp_parse_url($link, PHP_URL_PATH));
+    $page = preg_quote($wp_rewrite->pagination_base, '#') . '/[0-9]+';
+    $feed = implode('|', array_map('preg_quote', $wp_rewrite->feeds));
 
-    return 0 === strpos($path . '/', $term_path . '/');
+    return 1 === preg_match('#\A' . preg_quote($term_path, '#') . "(/($page|$feed))*\z#", $path);
 }
 
 function maintenance_mode_is_allowed_address($url) {
