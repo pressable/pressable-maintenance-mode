@@ -138,8 +138,8 @@ function maintenance_mode_is_login_page() {
         || false === stripos($_SERVER['PHP_SELF'], 'wp-login.php');
 }
 
-// The requested path below the site's home URL, decoded and without slashes at either end. Null when the path
-// contains dot segments, which could make it look like it starts with an allowed URL.
+// The requested path below the site's home URL, decoded and without slashes at either end, so empty for the home page.
+// Null when the path contains dot segments, which could make it look like it starts with an allowed URL.
 function maintenance_mode_relative_path($path) {
     $path = trim(rawurldecode($path), '/');
     $home = trim((string) wp_parse_url(home_url(), PHP_URL_PATH), '/');
@@ -152,7 +152,7 @@ function maintenance_mode_relative_path($path) {
         $path = trim(substr($path, strlen($home)), '/');
     }
 
-    return $path;
+    return 'index.php' === $path ? '' : $path;
 }
 
 // Whether a REST route stays available: Jetpack's own for everyone, because WordPress.com calls them to connect
@@ -313,7 +313,12 @@ function wp_maintenance_mode() {
     if (null !== $arguments) {
         // Query arguments such as ?p=1 make WordPress show other content at the allowed address. Login plugins
         // have answered by now, so only a request for an ordinary page gets this far.
-        add_action('parse_request', function ($wp) use ($arguments) {
+        add_action('parse_request', function ($wp) use ($arguments, $path) {
+            // Without pretty permalinks WordPress ignores the path and shows the home page at any address.
+            if (!$wp->did_permalink && '' !== maintenance_mode_relative_path($path)) {
+                maintenance_mode_show_page();
+            }
+
             $selectors = array_diff($wp->public_query_vars, array_keys($arguments), array('error'));
 
             if (array_intersect($selectors, array_keys($_GET + $_POST))) {

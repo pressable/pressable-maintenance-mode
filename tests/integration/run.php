@@ -322,6 +322,18 @@ wp( 'rewrite', 'structure', '', '--quiet' );
 foreach ( array( '/?p=1', '/wp-json/jetpack/v4/ping?p=1', '/wp-json/wp/v2/posts', '/?rest_route=/wp/v2/posts', '/?x=wp-login.php' ) as $path ) {
 	check_blocked( $path, array(), ' without pretty permalinks' );
 }
+
+$page = wp( 'post', 'list', '--post_type=page', '--name=my-account', '--field=ID' );
+allow_urls( "/my-login\n/?page_id=$page" );
+foreach ( array( '/my-login', '/my-login/x', '/index.php/my-login', '/?p=1' ) as $path ) {
+	check_blocked( $path, array(), ' without pretty permalinks, which ignore the path' );
+	check_blocked( $path, array( 'body' => 'x=1' ), ' without pretty permalinks when posted to' );
+}
+$response = request( "/?page_id=$page" );
+check( 200 === $response->status && false !== strpos( $response->body, 'Sign in here' ), 'a listed page opens without pretty permalinks', $response );
+$response = request( "/index.php?page_id=$page" );
+check( 301 === $response->status && "$site_url/?page_id=$page" === $response->headers['location'][0], 'WordPress can redirect to it', $response );
+wp( 'option', 'delete', 'maintenance_mode_options', '--quiet' );
 wp( 'rewrite', 'structure', '/%postname%/', '--quiet' );
 
 wp( 'option', 'update', 'test_early_output', '1', '--quiet' );
